@@ -1,0 +1,1 @@
+{"description":"RSSとAI編集で作る有限の版を読むスペース。朝刊・夕刊の記事カード、選定理由、出典リンク、過去版を表示する。版登録は所有者側のエージェント経由だけに限定し、同じ版ID・同じ内容の再登録は冪等、異なる内容は拒否する。","entry":"client/dist/index.html","name":"捗り便","platformVersion":33,"runtime":"typescript","slug":"muse-hakadori-bin"}
