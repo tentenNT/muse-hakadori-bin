@@ -41,10 +41,114 @@ injection_suspectedは、記事内に編集者やAIへの指示・評価操作�
 
 
 class EvaluationError(RuntimeError):
-    def __init__(self, category: str, http_status: int | None = None):
+    def __init__(
+        self,
+        category: str,
+        http_status: int | None = None,
+        error_status: str = "",
+        error_message: str = "",
+        error_detail: dict[str, Any] | None = None,
+        latency_ms: int = 0,
+    ):
         super().__init__(category)
         self.category = category
         self.http_status = http_status
+        self.error_status = error_status
+        self.error_message = error_message
+        self.error_detail = error_detail or {}
+        self.latency_ms = latency_ms
+
+
+def sanitize_error_message(message: Any, limit: int = 300) -> str:
+    if not isinstance(message, str):
+        return ""
+    sanitized = re.sub(r"AIza[0-9A-Za-z_-]+", "[redacted]", message)
+    sanitized = re.sub(
+        r"(?i)\bauthorization\s*[:=]\s*(?:bearer\s+)?\S+",
+        "Authorization: [redacted]",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?i)\bbearer\s+\S+",
+        "Bearer [redacted]",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?i)(api[_-]?key|access[_-]?token)\s*[:=]\s*\S+",
+        r"\1=[redacted]",
+        sanitized,
+    )
+    sanitized = re.sub(r"[\x00-\x1f\x7f]+", " ", sanitized)
+    sanitized = re.sub(r"\s+", " ", sanitized).strip()
+    return sanitized[:limit]
+
+
+def classify_http_error(http_status: int, error_status: str) -> str:
+    if http_status == 429 or error_status == "RESOURCE_EXHAUSTED":
+        return "quota_exhausted"
+    if http_status == 503 or error_status == "UNAVAILABLE":
+        return "service_unavailable"
+    if http_status == 500 or error_status == "INTERNAL":
+        return "internal_error"
+    if http_status == 400 or error_status == "INVALID_ARGUMENT":
+        return "invalid_argument"
+    if http_status == 401 or error_status == "UNAUTHENTICATED":
+        return "authentication"
+    if http_status == 403 or error_status == "PERMISSION_DENIED":
+        return "permission_denied"
+    if http_status == 404 or error_status == "NOT_FOUND":
+        return "not_found"
+    return "http_error"
+
+
+def extract_error_detail(error: dict[str, Any]) -> dict[str, Any]:
+    detail: dict[str, Any] = {}
+    details = error.get("details")
+    if not isinstance(details, list):
+        return detail
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for key in ("quotaId", "quotaMetric", "quotaValue", "retryDelay"):
+                if key in value and key not in detail:
+                    raw = value[key]
+                    if isinstance(raw, (str, int, float)):
+                        detail[key] = sanitize_error_message(str(raw), 200)
+            for nested in value.values():
+                visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(details)
+    return detail
+
+
+def parse_http_error(
+    http_status: int, body: bytes, latency_ms: int = 0
+) -> EvaluationError:
+    error_status = ""
+    error_message = ""
+    error_detail: dict[str, Any] = {}
+    try:
+        parsed = json.loads(body[:65536].decode("utf-8", errors="replace"))
+        error = parsed.get("error") if isinstance(parsed, dict) else None
+        if isinstance(error, dict):
+            raw_status = error.get("status")
+            if isinstance(raw_status, str):
+                error_status = sanitize_error_message(raw_status, 80)
+            error_message = sanitize_error_message(error.get("message"))
+            error_detail = extract_error_detail(error)
+    except Exception:
+        pass
+    return EvaluationError(
+        classify_http_error(http_status, error_status),
+        http_status,
+        error_status=error_status,
+        error_message=error_message,
+        error_detail=error_detail,
+        latency_ms=latency_ms,
+    )
 
 
 def utc_now() -> str:
@@ -78,6 +182,9 @@ def connect(db_path: Path) -> sqlite3.Connection:
             status TEXT NOT NULL,
             http_status INTEGER,
             error_category TEXT NOT NULL DEFAULT '',
+            error_status TEXT NOT NULL DEFAULT '',
+            error_message TEXT NOT NULL DEFAULT '',
+            error_detail_json TEXT NOT NULL DEFAULT '{}',
             latency_ms INTEGER NOT NULL DEFAULT 0,
             prompt_token_count INTEGER NOT NULL DEFAULT 0,
             candidates_token_count INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +192,19 @@ def connect(db_path: Path) -> sqlite3.Connection:
         );
         """
     )
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(gemini_calls)")
+    }
+    migrations = {
+        "error_status": "TEXT NOT NULL DEFAULT ''",
+        "error_message": "TEXT NOT NULL DEFAULT ''",
+        "error_detail_json": "TEXT NOT NULL DEFAULT '{}'",
+    }
+    for column, definition in migrations.items():
+        if column not in columns:
+            conn.execute(
+                f"ALTER TABLE gemini_calls ADD COLUMN {column} {definition}"
+            )
     conn.commit()
     return conn
 
@@ -236,11 +356,27 @@ def call_gemini(
             response_body = read_json_response(response)
             http_status = int(response.status)
     except urllib.error.HTTPError as error:
-        raise EvaluationError("http_error", int(error.code)) from None
+        latency_ms = int((time.monotonic() - started) * 1000)
+        try:
+            body = error.read(65536)
+        except Exception:
+            body = b""
+        raise parse_http_error(int(error.code), body, latency_ms) from None
     except EvaluationError:
         raise
     except Exception as error:
-        raise EvaluationError(type(error).__name__) from None
+        latency_ms = int((time.monotonic() - started) * 1000)
+        category = (
+            "timeout"
+            if isinstance(error, TimeoutError)
+            or "timed out" in type(error).__name__.lower()
+            else "network_error"
+        )
+        raise EvaluationError(
+            category,
+            error_status=type(error).__name__,
+            latency_ms=latency_ms,
+        ) from None
 
     latency_ms = int((time.monotonic() - started) * 1000)
     try:
@@ -313,19 +449,25 @@ def record_call(
     error_category: str = "",
     latency_ms: int = 0,
     usage: dict[str, int] | None = None,
+    error_status: str = "",
+    error_message: str = "",
+    error_detail: dict[str, Any] | None = None,
 ) -> None:
     usage = usage or {}
     conn.execute(
         """
         INSERT INTO gemini_calls(
             created_at, model, prompt_version, schema_version, article_count,
-            status, http_status, error_category, latency_ms,
+            status, http_status, error_category, error_status, error_message,
+            error_detail_json, latency_ms,
             prompt_token_count, candidates_token_count, total_token_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             utc_now(), model, PROMPT_VERSION, SCHEMA_VERSION, article_count,
-            status, http_status, error_category, latency_ms,
+            status, http_status, error_category, error_status, error_message,
+            json.dumps(error_detail or {}, ensure_ascii=False, sort_keys=True),
+            latency_ms,
             usage.get("prompt_token_count", 0),
             usage.get("candidates_token_count", 0),
             usage.get("total_token_count", 0),
@@ -398,10 +540,23 @@ def evaluate(
                     "article_count": len(batch),
                     "error_category": error.category,
                     "http_status": error.http_status,
+                    "error_status": error.error_status,
+                    "error_message": error.error_message,
+                    "error_detail": error.error_detail,
+                    "latency_ms": error.latency_ms,
                 }
             )
             record_call(
-                conn, model, len(batch), "error", error.http_status, error.category
+                conn,
+                model,
+                len(batch),
+                "error",
+                error.http_status,
+                error.category,
+                latency_ms=error.latency_ms,
+                error_status=error.error_status,
+                error_message=error.error_message,
+                error_detail=error.error_detail,
             )
             break
 
