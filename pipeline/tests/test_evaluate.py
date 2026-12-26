@@ -97,6 +97,61 @@ class EvaluateTest(unittest.TestCase):
             )
             conn.close()
 
+    def test_select_articles_includes_recently_reobserved_old_article(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "articles.sqlite3"
+            make_db(db)
+            conn = evaluate.connect(db)
+            conn.execute(
+                """
+                UPDATE articles
+                SET first_observed_at = '2000-01-01T00:00:00Z',
+                    last_observed_at = '2999-01-01T00:00:00Z'
+                """
+            )
+            conn.commit()
+            rows = evaluate.select_articles(conn, limit=10, since_hours=72)
+            self.assertEqual(len(rows), 1)
+            conn.close()
+
+    def test_select_articles_source_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "articles.sqlite3"
+            make_db(db)
+            conn = collect.connect(db)
+            second = collect.SourceConfig(
+                "Second", "https://second.example.com/feed.xml", "その他"
+            )
+            second_row = collect.upsert_source(conn, second)
+            article_id = conn.execute("SELECT id FROM articles").fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO article_sources(
+                    article_id, source_id, guid, first_observed_at, last_observed_at
+                ) VALUES (?, ?, 'second-guid', '2999-01-01T00:00:00Z',
+                          '2999-01-01T00:00:00Z')
+                """,
+                (article_id, second_row["id"]),
+            )
+            conn.commit()
+            conn.close()
+
+            conn = evaluate.connect(db)
+            first_payload = evaluate.article_payload(
+                evaluate.select_articles(conn, limit=10, since_hours=72)[0]
+            )
+            second_payload = evaluate.article_payload(
+                evaluate.select_articles(conn, limit=10, since_hours=72)[0]
+            )
+            self.assertEqual(first_payload, second_payload)
+            self.assertEqual(first_payload["source_name"], "Example")
+            self.assertEqual(first_payload["source_tag"], "AI・開発")
+            self.assertEqual(first_payload["source_count"], 2)
+            self.assertEqual(
+                evaluate.input_hash(first_payload), evaluate.input_hash(second_payload)
+            )
+            conn.close()
+
     def test_dry_run_does_not_call_gemini(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "articles.sqlite3"

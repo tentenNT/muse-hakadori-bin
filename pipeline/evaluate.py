@@ -94,6 +94,7 @@ def article_payload(row: sqlite3.Row) -> dict[str, Any]:
         "article_id": int(row["id"]),
         "source_name": row["source_name"],
         "source_tag": row["source_tag"],
+        "source_count": int(row["source_count"]),
         "title": row["title"],
         "summary": row["summary"],
         "published_at": row["published_at"],
@@ -117,13 +118,30 @@ def select_articles(
     ).isoformat().replace("+00:00", "Z")
     return conn.execute(
         """
-        SELECT a.*, s.name AS source_name, s.tag AS source_tag
+        WITH ranked_sources AS (
+            SELECT
+                rel.article_id,
+                s.name AS source_name,
+                s.tag AS source_tag,
+                ROW_NUMBER() OVER (
+                    PARTITION BY rel.article_id
+                    ORDER BY s.id ASC
+                ) AS source_rank,
+                COUNT(*) OVER (PARTITION BY rel.article_id) AS source_count
+            FROM article_sources rel
+            JOIN sources s ON s.id = rel.source_id
+        )
+        SELECT
+            a.*,
+            ranked_sources.source_name,
+            ranked_sources.source_tag,
+            ranked_sources.source_count
         FROM articles a
-        JOIN article_sources rel ON rel.article_id = a.id
-        JOIN sources s ON s.id = rel.source_id
-        WHERE a.first_observed_at >= ?
-        GROUP BY a.id
-        ORDER BY COALESCE(NULLIF(a.published_at, ''), a.first_observed_at) DESC, a.id DESC
+        JOIN ranked_sources
+          ON ranked_sources.article_id = a.id
+         AND ranked_sources.source_rank = 1
+        WHERE a.last_observed_at >= ?
+        ORDER BY COALESCE(NULLIF(a.published_at, ''), a.last_observed_at) DESC, a.id DESC
         LIMIT ?
         """,
         (since, limit),
