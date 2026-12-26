@@ -19,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import evaluate
+
 DEFAULT_QUOTAS = {
     "AI・開発": 3,
     "MTG": 2,
@@ -29,7 +31,7 @@ DEFAULT_QUOTAS = {
 DEFAULT_TOTAL = 12
 SOURCE_LIMIT = 2
 INTERNAL_REFERENCE_RE = re.compile(
-    r"(?i)(?:\bID\s*\d+|article[_ ]?id|_articleId|記事ID|内部ID)"
+    r"(?i)(?:\bID\s*\d+|article[_ ]?id(?![A-Za-z])|_articleId(?![A-Za-z])|記事ID|内部ID)"
 )
 
 
@@ -88,6 +90,7 @@ def load_candidates(
         latest_results AS (
             SELECT article_id, MAX(id) AS result_id
             FROM gemini_results
+            WHERE prompt_version = ?
             GROUP BY article_id
         )
         SELECT
@@ -109,7 +112,7 @@ def load_candidates(
               SELECT 1 FROM composed_items ci WHERE ci.article_id = a.id
           )
         """,
-        (since,),
+        (evaluate.PROMPT_VERSION, since),
     ).fetchall()
 
     candidates: list[dict[str, Any]] = []

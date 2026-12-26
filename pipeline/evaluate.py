@@ -29,7 +29,7 @@ PROMPT_VERSION = "stage2-v2"
 SCHEMA_VERSION = "stage2-v1"
 CATEGORIES = ["AI・開発", "MTG", "ゲーム・アニメ・東方", "科学・社会", "その他"]
 INTERNAL_REFERENCE_RE = re.compile(
-    r"(?i)(?:\bID\s*\d+|article[_ ]?id|_articleId|記事ID|内部ID)"
+    r"(?i)(?:\bID\s*\d+|article[_ ]?id(?![A-Za-z])|_articleId(?![A-Za-z])|記事ID|内部ID)"
 )
 
 SYSTEM_PROMPT = """あなたは有限の版を作るニュース編集者です。
