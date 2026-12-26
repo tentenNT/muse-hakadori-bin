@@ -221,6 +221,9 @@ def compose(
     total: int = DEFAULT_TOTAL,
     since_hours: int = 72,
 ) -> dict[str, Any]:
+    datetime.strptime(date, "%Y-%m-%d")
+    if since_hours <= 0:
+        raise ValueError("since_hours must be positive")
     conn = connect(db_path)
     candidates = load_candidates(conn, since_hours)
     selected = select_items(candidates, total=total)
@@ -265,10 +268,23 @@ def public_edition(edition: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def validated_article_ids(edition: dict[str, Any]) -> list[int]:
+    article_ids: list[int] = []
+    for item in edition["items"]:
+        article_id = item.get("_articleId")
+        if type(article_id) is not int:
+            raise ValueError("edition item _articleId must be an integer")
+        article_ids.append(article_id)
+    if len(article_ids) != len(set(article_ids)):
+        raise ValueError("edition item _articleId values must be unique")
+    return article_ids
+
+
 def mark_published(db_path: Path, edition: dict[str, Any]) -> dict[str, Any]:
     expected_hash = content_hash(edition)
     if edition.get("contentHash") != expected_hash:
         raise ValueError("contentHash does not match edition content")
+    article_ids = validated_article_ids(edition)
     conn = connect(db_path)
     try:
         with conn:
@@ -294,18 +310,33 @@ def mark_published(db_path: Path, edition: dict[str, Any]) -> dict[str, Any]:
             ).fetchone()
             if existing is None or existing["content_hash"] != edition["contentHash"]:
                 raise ValueError("edition ID already exists with different content")
-            for position, item in enumerate(edition["items"]):
-                article_id = item.get("_articleId")
-                if not isinstance(article_id, int):
-                    raise ValueError("edition item is missing _articleId")
-                conn.execute(
-                    """
-                    INSERT INTO composed_items(edition_id, article_id, position)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(edition_id, article_id) DO NOTHING
-                    """,
-                    (edition["editionId"], article_id, position),
-                )
+            expected_items = list(enumerate(article_ids))
+            if cursor.rowcount == 0:
+                existing_items = [
+                    (row["position"], row["article_id"])
+                    for row in conn.execute(
+                        """
+                        SELECT position, article_id
+                        FROM composed_items
+                        WHERE edition_id = ?
+                        ORDER BY position ASC
+                        """,
+                        (edition["editionId"],),
+                    ).fetchall()
+                ]
+                if existing_items != expected_items:
+                    raise ValueError(
+                        "edition ID already exists with different publication history"
+                    )
+            else:
+                for position, article_id in expected_items:
+                    conn.execute(
+                        """
+                        INSERT INTO composed_items(edition_id, article_id, position)
+                        VALUES (?, ?, ?)
+                        """,
+                        (edition["editionId"], article_id, position),
+                    )
         return {
             "status": "recorded" if cursor.rowcount else "existing",
             "editionId": edition["editionId"],

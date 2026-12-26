@@ -132,6 +132,27 @@ class ComposeTest(unittest.TestCase):
             self.assertEqual(
                 compose.mark_published(db, edition)["status"], "existing"
             )
+
+            bool_edition = json.loads(json.dumps(edition))
+            bool_edition["items"][0]["_articleId"] = True
+            with self.assertRaises(ValueError):
+                compose.mark_published(db, bool_edition)
+
+            duplicate_edition = json.loads(json.dumps(edition))
+            duplicate_edition["items"].append(
+                dict(duplicate_edition["items"][0])
+            )
+            duplicate_edition["contentHash"] = compose.content_hash(
+                duplicate_edition
+            )
+            with self.assertRaises(ValueError):
+                compose.mark_published(db, duplicate_edition)
+
+            mismatched_edition = json.loads(json.dumps(edition))
+            mismatched_edition["items"][0]["_articleId"] = 999
+            with self.assertRaises(ValueError):
+                compose.mark_published(db, mismatched_edition)
+
             next_edition = compose.compose(db, "2026-12-28", "evening", total=12)
             self.assertEqual(len(next_edition["items"]), 0)
 
