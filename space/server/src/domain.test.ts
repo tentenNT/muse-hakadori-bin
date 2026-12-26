@@ -4,6 +4,7 @@ import {
   contentHashOf,
   isOwnerAgentViewer,
   registrationDecision,
+  sourceUrlField,
   type EditionInput,
 } from "./domain";
 
@@ -66,6 +67,17 @@ describe("contentHashOf", () => {
     expect(canonicalEditionJson(edition)).toStartWith(
       '{"editionId":"2026-12-27-morning","date":"2026-12-27"',
     );
+  });
+});
+
+describe("sourceUrlField", () => {
+  test("HTTPとHTTPSだけを許可する", () => {
+    expect(sourceUrlField.safeParse("https://example.com/article").success).toBe(true);
+    expect(sourceUrlField.safeParse("http://example.com/article").success).toBe(true);
+    expect(sourceUrlField.safeParse("javascript:alert(1)").success).toBe(false);
+    expect(sourceUrlField.safeParse("data:text/html,hello").success).toBe(false);
+    expect(sourceUrlField.safeParse("file:///tmp/article").success).toBe(false);
+    expect(sourceUrlField.safeParse("ftp://example.com/article").success).toBe(false);
   });
 });
 

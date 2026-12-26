@@ -1,3 +1,7 @@
+import { z } from "zod";
+
+export const sourceUrlField = z.url({ protocol: /^https?$/ }).max(2000);
+
 export type ViewerLike =
   | {
       source?: string;

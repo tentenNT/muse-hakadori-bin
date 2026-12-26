@@ -4,6 +4,7 @@ import {
   contentHashOf,
   isOwnerAgentViewer,
   registrationDecision,
+  sourceUrlField,
   type EditionInput,
 } from "./domain";
 import * as schema from "./schema";
@@ -15,7 +16,7 @@ const itemInput = z.object({
   tag: z.string().max(40).default(""),
   title: z.string().min(1).max(300),
   sourceName: z.string().max(120).default(""),
-  sourceUrl: z.string().url().max(2000),
+  sourceUrl: sourceUrlField,
   publishedAt: z.string().max(80).default(""),
   summary: z.string().max(1000).default(""),
   selectionReason: z.string().max(1000).default(""),
