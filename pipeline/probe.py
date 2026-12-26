@@ -193,7 +193,7 @@ def main() -> int:
                     args.db, args.edition_id, args.content_hash
                 )
     except EditionConflict as exc:
-        print(json.dumps({"status": "conflict", "error": str(exc)}))
+        print(json.dumps({"status": "conflict", "error_category": "edition_conflict"}))
         return 2
 
     print(json.dumps(result, ensure_ascii=False))
