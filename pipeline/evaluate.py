@@ -64,7 +64,17 @@ def sanitize_error_message(message: Any, limit: int = 300) -> str:
         return ""
     sanitized = re.sub(r"AIza[0-9A-Za-z_-]+", "[redacted]", message)
     sanitized = re.sub(
-        r"(?i)(api[_-]?key|access[_-]?token|authorization)\s*[:=]\s*\S+",
+        r"(?i)\bauthorization\s*[:=]\s*(?:bearer\s+)?\S+",
+        "Authorization: [redacted]",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?i)\bbearer\s+\S+",
+        "Bearer [redacted]",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?i)(api[_-]?key|access[_-]?token)\s*[:=]\s*\S+",
         r"\1=[redacted]",
         sanitized,
     )

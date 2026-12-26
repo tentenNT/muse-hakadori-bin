@@ -198,6 +198,33 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(error.error_detail["quotaValue"], "500")
         self.assertEqual(error.error_detail["retryDelay"], "60s")
 
+    def test_sanitize_error_message_redacts_credentials(self):
+        cases = [
+            ("Authorization: Bearer secret-token-value", "secret-token-value"),
+            ("Bearer secret-token-value", "secret-token-value"),
+            ("api_key=AIzaSyExampleSecretValue", "AIzaSyExampleSecretValue"),
+            ("access_token=secret-access-token", "secret-access-token"),
+        ]
+        for message, secret in cases:
+            with self.subTest(message=message):
+                sanitized = evaluate.sanitize_error_message(message)
+                self.assertNotIn(secret, sanitized)
+                self.assertIn("[redacted]", sanitized)
+
+    def test_classify_http_error_covers_client_errors(self):
+        self.assertEqual(
+            evaluate.classify_http_error(400, "INVALID_ARGUMENT"),
+            "invalid_argument",
+        )
+        self.assertEqual(
+            evaluate.classify_http_error(401, "UNAUTHENTICATED"),
+            "authentication",
+        )
+        self.assertEqual(
+            evaluate.classify_http_error(403, "PERMISSION_DENIED"),
+            "permission_denied",
+        )
+
     def test_record_call_stores_error_detail(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "articles.sqlite3"
