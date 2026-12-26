@@ -79,6 +79,14 @@ class ComposeTest(unittest.TestCase):
         self.assertNotIn("_articleId", public["items"][0])
         self.assertEqual(compose.content_hash(edition), compose.content_hash(public))
 
+    def test_internal_reference_pattern(self):
+        self.assertIsNotNone(
+            compose.INTERNAL_REFERENCE_RE.search("ID179と関連する。")
+        )
+        self.assertIsNone(
+            compose.INTERNAL_REFERENCE_RE.search("通常の新情報である。")
+        )
+
     def test_compose_and_mark_published_excludes_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "articles.sqlite3"
@@ -126,6 +134,14 @@ class ComposeTest(unittest.TestCase):
 
             edition = compose.compose(db, "2026-12-27", "evening", total=12)
             self.assertEqual(len(edition["items"]), 1)
+            excluded = compose.compose(
+                db,
+                "2026-12-27",
+                "evening",
+                total=12,
+                excluded_article_ids={1},
+            )
+            self.assertEqual(len(excluded["items"]), 0)
             self.assertEqual(
                 compose.mark_published(db, edition)["status"], "recorded"
             )
