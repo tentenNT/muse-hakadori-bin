@@ -126,14 +126,14 @@ def check_gemini(model: str) -> dict:
             "error_category": exc.__class__.__name__,
         }
 
-    request = urllib.request.Request(
-        f"https://{GEMINI_HOST}/v1beta/models/{model}", method="GET"
-    )
-    add_surrogate_to_request(
-        request, GEMINI_CREDENTIAL, allowed_hosts=[GEMINI_HOST]
-    )
-    opener = urllib.request.build_opener(NoRedirect())
     try:
+        request = urllib.request.Request(
+            f"https://{GEMINI_HOST}/v1beta/models/{model}", method="GET"
+        )
+        add_surrogate_to_request(
+            request, GEMINI_CREDENTIAL, allowed_hosts=[GEMINI_HOST]
+        )
+        opener = urllib.request.build_opener(NoRedirect())
         with opener.open(request, timeout=30) as response:
             body = read_json_response(response)
             return {

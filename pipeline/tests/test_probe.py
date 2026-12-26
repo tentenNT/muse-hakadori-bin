@@ -1,5 +1,7 @@
+import json
 import sys
 import tempfile
+import types
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from probe import EditionConflict, record_run, register_edition
+from probe import EditionConflict, check_gemini, record_run, register_edition
 
 
 class ProbeTest(unittest.TestCase):
@@ -47,6 +49,28 @@ class ProbeTest(unittest.TestCase):
 
         self.assertEqual(statuses.count("created"), 1)
         self.assertEqual(statuses.count("existing"), 7)
+
+    def test_check_gemini_minimizes_credential_error(self):
+        fake = types.ModuleType("dynamic_credentials")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("secret-like-value")
+
+        fake.add_surrogate_to_request = fail
+        fake.read_json_response = lambda response: {}
+        original = sys.modules.get("dynamic_credentials")
+        sys.modules["dynamic_credentials"] = fake
+        try:
+            result = check_gemini("example-model")
+        finally:
+            if original is None:
+                del sys.modules["dynamic_credentials"]
+            else:
+                sys.modules["dynamic_credentials"] = original
+
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error_category"], "RuntimeError")
+        self.assertNotIn("secret-like-value", json.dumps(result))
 
 
 if __name__ == "__main__":
