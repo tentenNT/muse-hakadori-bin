@@ -65,8 +65,6 @@ def canonical_url(raw: str) -> str:
         if key not in TRACKING_PARAMS
     ]
     path = parsed.path or "/"
-    if path != "/" and path.endswith("/"):
-        path = path.rstrip("/")
     return urllib.parse.urlunsplit(
         (parsed.scheme.lower(), parsed.netloc.lower(), path, urllib.parse.urlencode(query), "")
     )
@@ -379,6 +377,42 @@ def store_item(
     return result
 
 
+def save_items(
+    conn: sqlite3.Connection,
+    source_id: int,
+    items: list[FeedItem],
+    observed_at: str,
+    etag: str,
+    last_modified: str,
+) -> dict[str, int]:
+    local = {
+        "item_count": 0,
+        "new_article_count": 0,
+        "updated_article_count": 0,
+        "duplicate_count": 0,
+        "missing_published_at_count": 0,
+    }
+    with conn:
+        for item in items:
+            result = store_item(conn, source_id, item, observed_at)
+            local["item_count"] += 1
+            local[
+                f"{result}_article_count" if result != "duplicate" else "duplicate_count"
+            ] += 1
+            if not item.published_at:
+                local["missing_published_at_count"] += 1
+        conn.execute(
+            """
+            UPDATE sources SET etag = ?, last_modified = ?,
+                consecutive_failures = 0, last_status = 'ok',
+                last_fetched_at = ?
+            WHERE id = ?
+            """,
+            (etag, last_modified, observed_at, source_id),
+        )
+    return local
+
+
 def fetch_feed(source: SourceConfig, row: sqlite3.Row, timeout: float) -> tuple[int, bytes, Any]:
     headers = {"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml"}
     if row["etag"]:
@@ -442,27 +476,16 @@ def collect(config_path: Path, db_path: Path, timeout: float = 15.0) -> dict[str
                 conn.commit()
                 continue
             items = parse_feed(data, source.max_items)
-            with conn:
-                for item in items:
-                    result = store_item(conn, int(row["id"]), item, observed_at)
-                    totals["item_count"] += 1
-                    totals[f"{result}_article_count" if result != "duplicate" else "duplicate_count"] += 1
-                    if not item.published_at:
-                        totals["missing_published_at_count"] += 1
-                conn.execute(
-                    """
-                    UPDATE sources SET etag = ?, last_modified = ?,
-                        consecutive_failures = 0, last_status = 'ok',
-                        last_fetched_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        headers.get("ETag", "") if headers else "",
-                        headers.get("Last-Modified", "") if headers else "",
-                        observed_at,
-                        row["id"],
-                    ),
-                )
+            local = save_items(
+                conn,
+                int(row["id"]),
+                items,
+                observed_at,
+                headers.get("ETag", "") if headers else "",
+                headers.get("Last-Modified", "") if headers else "",
+            )
+            for key, value in local.items():
+                totals[key] += value
             totals["fetched_count"] += 1
         except Exception as error:  # 媒体単位で止め、全体は続ける
             conn.rollback()

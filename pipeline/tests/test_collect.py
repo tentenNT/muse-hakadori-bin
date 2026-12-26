@@ -29,7 +29,11 @@ class CollectTest(unittest.TestCase):
     def test_canonical_url_removes_tracking_and_fragment(self):
         self.assertEqual(
             collect.canonical_url("HTTPS://Example.COM/a/?utm_source=x&id=1#part"),
-            "https://example.com/a?id=1",
+            "https://example.com/a/?id=1",
+        )
+        self.assertNotEqual(
+            collect.canonical_url("https://example.com/story"),
+            collect.canonical_url("https://example.com/story/"),
         )
         self.assertEqual(collect.canonical_url("javascript:alert(1)"), "")
 
@@ -76,6 +80,50 @@ class CollectTest(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0], 1)
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM article_versions").fetchone()[0], 2
+            )
+            conn.close()
+
+    def test_save_items_rolls_back_without_returning_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = collect.connect(Path(tmp) / "articles.sqlite3")
+            source = collect.SourceConfig("Example", "https://example.com/feed.xml")
+            row = collect.upsert_source(conn, source)
+            conn.commit()
+            conn.execute(
+                """
+                CREATE TRIGGER reject_second_article
+                BEFORE INSERT ON articles
+                WHEN NEW.title = 'Reject'
+                BEGIN
+                    SELECT RAISE(ABORT, 'reject');
+                END
+                """
+            )
+            items = [
+                collect.FeedItem(
+                    guid="1",
+                    url="https://example.com/1",
+                    title="First",
+                    summary="",
+                    published_at="2026-12-27T00:00:00Z",
+                    updated_at="",
+                ),
+                collect.FeedItem(
+                    guid="2",
+                    url="https://example.com/2",
+                    title="Reject",
+                    summary="",
+                    published_at="2026-12-27T00:00:00Z",
+                    updated_at="",
+                ),
+            ]
+            with self.assertRaises(sqlite3.IntegrityError):
+                collect.save_items(
+                    conn, row["id"], items, "2026-12-27T00:00:00Z", "", ""
+                )
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0], 0)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM article_versions").fetchone()[0], 0
             )
             conn.close()
 
