@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import sys
 import tempfile
@@ -150,6 +151,82 @@ class EvaluateTest(unittest.TestCase):
             self.assertEqual(
                 evaluate.input_hash(first_payload), evaluate.input_hash(second_payload)
             )
+            conn.close()
+
+    def test_parse_http_error_classifies_unavailable(self):
+        body = json.dumps(
+            {
+                "error": {
+                    "code": 503,
+                    "message": "The model is overloaded. Please try again later.",
+                    "status": "UNAVAILABLE",
+                }
+            }
+        ).encode()
+        error = evaluate.parse_http_error(503, body, latency_ms=123)
+        self.assertEqual(error.category, "service_unavailable")
+        self.assertEqual(error.error_status, "UNAVAILABLE")
+        self.assertIn("overloaded", error.error_message)
+        self.assertEqual(error.latency_ms, 123)
+
+    def test_parse_http_error_classifies_quota_and_redacts_secret(self):
+        body = json.dumps(
+            {
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded. api_key=AIzaSyExampleSecretValue",
+                    "status": "RESOURCE_EXHAUSTED",
+                    "details": [
+                        {
+                            "violations": [
+                                {
+                                    "quotaId": "GenerateRequestsPerDayPerProjectPerModel",
+                                    "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                                    "quotaValue": "500",
+                                }
+                            ],
+                            "retryDelay": "60s",
+                        }
+                    ],
+                }
+            }
+        ).encode()
+        error = evaluate.parse_http_error(429, body)
+        self.assertEqual(error.category, "quota_exhausted")
+        self.assertEqual(error.error_status, "RESOURCE_EXHAUSTED")
+        self.assertNotIn("AIzaSyExampleSecretValue", error.error_message)
+        self.assertEqual(error.error_detail["quotaValue"], "500")
+        self.assertEqual(error.error_detail["retryDelay"], "60s")
+
+    def test_record_call_stores_error_detail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "articles.sqlite3"
+            make_db(db)
+            conn = evaluate.connect(db)
+            evaluate.record_call(
+                conn,
+                "model",
+                10,
+                "error",
+                503,
+                "service_unavailable",
+                latency_ms=456,
+                error_status="UNAVAILABLE",
+                error_message="The model is overloaded.",
+                error_detail={"retryDelay": "10s"},
+            )
+            row = conn.execute(
+                """
+                SELECT error_category, error_status, error_message,
+                       error_detail_json, latency_ms
+                FROM gemini_calls
+                """
+            ).fetchone()
+            self.assertEqual(row["error_category"], "service_unavailable")
+            self.assertEqual(row["error_status"], "UNAVAILABLE")
+            self.assertIn("overloaded", row["error_message"])
+            self.assertEqual(json.loads(row["error_detail_json"])["retryDelay"], "10s")
+            self.assertEqual(row["latency_ms"], 456)
             conn.close()
 
     def test_dry_run_does_not_call_gemini(self):

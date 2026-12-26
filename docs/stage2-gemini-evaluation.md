@@ -38,10 +38,22 @@ python3 pipeline/evaluate.py --db /path/to/articles.sqlite3 --limit 30
 ## キャッシュと記録
 
 - `gemini_results`：入力ハッシュ、プロンプト版、スキーマ版、モデル名をキーに結果を保存
-- `gemini_calls`：成否、HTTPステータス、エラー分類、遅延、トークン使用量を保存
+- `gemini_calls`：成否、HTTPステータス、エラー分類、Googleのエラー状態・短いメッセージ・クォータ詳細、遅延、トークン使用量を保存
 - 同じ入力・同じ版・同じモデルではGeminiを再び呼ばない
 - 失敗時は自動再試行せず、そのバッチで停止する
-- エラー出力に例外メッセージや資格情報を含めない
+- エラー本文は最大64KBだけ読み、メッセージは300文字までに切り詰め、資格情報らしき値は伏せる
+
+エラー分類は次のとおりです。
+
+- `quota_exhausted`：HTTP 429または `RESOURCE_EXHAUSTED`。毎分・毎日のリクエスト数やトークン数などの制限超過
+- `service_unavailable`：HTTP 503または `UNAVAILABLE`。モデル側の一時的な過負荷・容量不足
+- `internal_error`：HTTP 500または `INTERNAL`
+- `invalid_argument`：HTTP 400または `INVALID_ARGUMENT`
+- `authentication`：HTTP 401または `UNAUTHENTICATED`
+- `permission_denied`：HTTP 403または `PERMISSION_DENIED`
+- `not_found`：HTTP 404または `NOT_FOUND`
+- `timeout`、`network_error`：HTTP応答を得る前の失敗
+- `schema_validation`、`invalid_response`：応答形式の検証失敗
 
 ## プロンプトインジェクション対策
 
