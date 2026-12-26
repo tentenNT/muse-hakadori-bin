@@ -79,6 +79,20 @@ class ComposeTest(unittest.TestCase):
         self.assertNotIn("_articleId", public["items"][0])
         self.assertEqual(compose.content_hash(edition), compose.content_hash(public))
 
+    def test_internal_reference_pattern(self):
+        self.assertIsNotNone(
+            compose.INTERNAL_REFERENCE_RE.search("ID179と関連する。")
+        )
+        self.assertIsNone(
+            compose.INTERNAL_REFERENCE_RE.search("通常の新情報である。")
+        )
+        self.assertIsNone(
+            compose.INTERNAL_REFERENCE_RE.search("article identity")
+        )
+        self.assertIsNotNone(
+            compose.INTERNAL_REFERENCE_RE.search("article_idと関連する。")
+        )
+
     def test_compose_and_mark_published_excludes_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "articles.sqlite3"
@@ -124,8 +138,55 @@ class ComposeTest(unittest.TestCase):
             conn.commit()
             conn.close()
 
+            old_only = compose.compose(db, "2026-12-27", "evening", total=12)
+            self.assertEqual(len(old_only["items"]), 0)
+
+            conn = evaluate.connect(db)
+            current_result = dict(result)
+            current_result["summary_ja"] = "現行プロンプトの要約。"
+            conn.execute(
+                """
+                INSERT INTO gemini_results(
+                    article_id, input_hash, prompt_version, schema_version,
+                    model, result_json, created_at
+                ) VALUES (1, 'hash-v2', ?, 'stage2-v1', 'model', ?, ?)
+                """,
+                (
+                    evaluate.PROMPT_VERSION,
+                    json.dumps(current_result, ensure_ascii=False),
+                    "2999-01-01T00:00:00Z",
+                ),
+            )
+            newer_old_result = dict(result)
+            newer_old_result["summary_ja"] = "旧プロンプトの新しい要約。"
+            conn.execute(
+                """
+                INSERT INTO gemini_results(
+                    article_id, input_hash, prompt_version, schema_version,
+                    model, result_json, created_at
+                ) VALUES (1, 'hash-v1-newer', 'stage2-v1', 'stage2-v1', 'model', ?, ?)
+                """,
+                (
+                    json.dumps(newer_old_result, ensure_ascii=False),
+                    "2999-01-01T00:00:00Z",
+                ),
+            )
+            conn.commit()
+            conn.close()
+
             edition = compose.compose(db, "2026-12-27", "evening", total=12)
             self.assertEqual(len(edition["items"]), 1)
+            self.assertEqual(
+                edition["items"][0]["summary"], "現行プロンプトの要約。"
+            )
+            excluded = compose.compose(
+                db,
+                "2026-12-27",
+                "evening",
+                total=12,
+                excluded_article_ids={1},
+            )
+            self.assertEqual(len(excluded["items"]), 0)
             self.assertEqual(
                 compose.mark_published(db, edition)["status"], "recorded"
             )

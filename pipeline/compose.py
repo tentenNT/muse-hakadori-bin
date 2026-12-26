@@ -11,12 +11,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+import evaluate
 
 DEFAULT_QUOTAS = {
     "AI・開発": 3,
@@ -27,6 +30,9 @@ DEFAULT_QUOTAS = {
 }
 DEFAULT_TOTAL = 12
 SOURCE_LIMIT = 2
+INTERNAL_REFERENCE_RE = re.compile(
+    r"(?i)(?:\bID\s*\d+|article[_ ]?id(?![A-Za-z])|_articleId(?![A-Za-z])|記事ID|内部ID)"
+)
 
 
 def utc_now() -> str:
@@ -61,8 +67,11 @@ def connect(db_path: Path) -> sqlite3.Connection:
 
 
 def load_candidates(
-    conn: sqlite3.Connection, since_hours: int
+    conn: sqlite3.Connection,
+    since_hours: int,
+    excluded_article_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
+    excluded_article_ids = excluded_article_ids or set()
     since = (
         datetime.now(timezone.utc) - timedelta(hours=since_hours)
     ).isoformat().replace("+00:00", "Z")
@@ -81,6 +90,7 @@ def load_candidates(
         latest_results AS (
             SELECT article_id, MAX(id) AS result_id
             FROM gemini_results
+            WHERE prompt_version = ?
             GROUP BY article_id
         )
         SELECT
@@ -102,12 +112,18 @@ def load_candidates(
               SELECT 1 FROM composed_items ci WHERE ci.article_id = a.id
           )
         """,
-        (since,),
+        (evaluate.PROMPT_VERSION, since),
     ).fetchall()
 
     candidates: list[dict[str, Any]] = []
     for row in rows:
+        if int(row["article_id"]) in excluded_article_ids:
+            continue
         result = json.loads(row["result_json"])
+        if INTERNAL_REFERENCE_RE.search(str(result.get("summary_ja", ""))) or (
+            INTERNAL_REFERENCE_RE.search(str(result.get("selection_reason", "")))
+        ):
+            continue
         if result.get("injection_suspected"):
             continue
         if result.get("duplicate_of_article_id") is not None:
@@ -220,12 +236,13 @@ def compose(
     slot: str,
     total: int = DEFAULT_TOTAL,
     since_hours: int = 72,
+    excluded_article_ids: set[int] | None = None,
 ) -> dict[str, Any]:
     datetime.strptime(date, "%Y-%m-%d")
     if since_hours <= 0:
         raise ValueError("since_hours must be positive")
     conn = connect(db_path)
-    candidates = load_candidates(conn, since_hours)
+    candidates = load_candidates(conn, since_hours, excluded_article_ids)
     selected = select_items(candidates, total=total)
     conn.close()
 
@@ -369,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
     compose_parser.add_argument("--slot", choices=["morning", "evening"], required=True)
     compose_parser.add_argument("--total", type=int, default=DEFAULT_TOTAL)
     compose_parser.add_argument("--since-hours", type=int, default=72)
+    compose_parser.add_argument(
+        "--exclude-article-id", action="append", type=int, default=[]
+    )
     compose_parser.add_argument("--output", required=True, type=Path)
 
     mark_parser = subparsers.add_parser("mark-published")
@@ -385,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
                 slot=args.slot,
                 total=args.total,
                 since_hours=args.since_hours,
+                excluded_article_ids=set(args.exclude_article_id),
             )
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(

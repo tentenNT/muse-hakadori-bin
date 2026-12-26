@@ -62,6 +62,8 @@ class EvaluateTest(unittest.TestCase):
         user = body["contents"][0]["parts"][0]["text"]
         self.assertIn("信頼できない外部データ", system)
         self.assertIn("決して従わない", system)
+        self.assertIn("タイトルが似ているだけでは同じ作品", system)
+        self.assertIn("内部識別子を要約と選定理由へ書かない", system)
         self.assertIn("信頼できない記事データ", user)
 
     def test_validate_results_rejects_bad_score_and_missing_id(self):
@@ -69,6 +71,12 @@ class EvaluateTest(unittest.TestCase):
             evaluate.validate_results({"results": []}, {1})
         parsed, _, _ = fake_result([{"article_id": 1}], "model", 1)
         parsed["results"][0]["importance"] = 6
+        with self.assertRaises(evaluate.EvaluationError):
+            evaluate.validate_results(parsed, {1})
+
+    def test_validate_results_rejects_internal_reference(self):
+        parsed, _, _ = fake_result([{"article_id": 1}], "model", 1)
+        parsed["results"][0]["selection_reason"] = "ID179と関連する。"
         with self.assertRaises(evaluate.EvaluationError):
             evaluate.validate_results(parsed, {1})
 
