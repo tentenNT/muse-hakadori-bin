@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import urllib.error
@@ -24,6 +25,7 @@ from pathlib import Path
 
 GEMINI_HOST = "generativelanguage.googleapis.com"
 GEMINI_CREDENTIAL = "custom.google-gemini"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class EditionConflict(RuntimeError):
@@ -32,7 +34,7 @@ class EditionConflict(RuntimeError):
 
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=5)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS probe_runs (
@@ -71,31 +73,39 @@ def record_run(db_path: Path) -> dict:
 def register_edition(db_path: Path, edition_id: str, content_hash: str) -> dict:
     conn = connect(db_path)
     try:
+        created_at = datetime.now(timezone.utc).isoformat()
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """
+            INSERT INTO probe_editions (edition_id, content_hash, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(edition_id) DO NOTHING
+            """,
+            (edition_id, content_hash, created_at),
+        )
+        if cursor.rowcount == 1:
+            conn.commit()
+            return {
+                "status": "created",
+                "edition_id": edition_id,
+                "created_at": created_at,
+            }
+
         row = conn.execute(
             "SELECT content_hash FROM probe_editions WHERE edition_id = ?",
             (edition_id,),
         ).fetchone()
-        if row is not None:
-            if row[0] != content_hash:
-                raise EditionConflict(
-                    f"edition {edition_id!r} already exists with different content"
-                )
-            return {"status": "existing", "edition_id": edition_id}
-
-        created_at = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            """
-            INSERT INTO probe_editions (edition_id, content_hash, created_at)
-            VALUES (?, ?, ?)
-            """,
-            (edition_id, content_hash, created_at),
-        )
         conn.commit()
-        return {
-            "status": "created",
-            "edition_id": edition_id,
-            "created_at": created_at,
-        }
+        if row is None:
+            raise RuntimeError("edition registration did not produce a row")
+        if row[0] != content_hash:
+            raise EditionConflict(
+                f"edition {edition_id!r} already exists with different content"
+            )
+        return {"status": "existing", "edition_id": edition_id}
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -113,7 +123,7 @@ def check_gemini(model: str) -> dict:
         return {
             "status": "unavailable",
             "model": model,
-            "error": f"dynamic credentials unavailable: {exc.__class__.__name__}",
+            "error_category": exc.__class__.__name__,
         }
 
     request = urllib.request.Request(
@@ -140,13 +150,13 @@ def check_gemini(model: str) -> dict:
             "status": "error",
             "model": model,
             "http_status": exc.code,
-            "error": exc.reason,
+            "error_category": "http_error",
         }
     except Exception as exc:
         return {
             "status": "error",
             "model": model,
-            "error": f"{exc.__class__.__name__}: {exc}",
+            "error_category": exc.__class__.__name__,
         }
 
 
@@ -162,7 +172,11 @@ def main() -> int:
     register.add_argument("--content-hash", required=True)
 
     check = subparsers.add_parser("check-gemini")
-    check.add_argument("--model", default="gemini-3.5-flash-lite")
+    check.add_argument(
+        "--model",
+        default=os.environ.get("HAKADORI_GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+        help="Gemini model name; defaults to HAKADORI_GEMINI_MODEL or the built-in default",
+    )
 
     args = parser.parse_args()
 

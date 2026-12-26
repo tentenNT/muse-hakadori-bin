@@ -25,9 +25,11 @@ python3 pipeline/probe.py --db /path/to/persistent/probe.sqlite3 register-editio
   --content-hash example-hash
 ```
 
-2回目の `record-run` で実行回数が増え、2回目の `register-edition` が `existing` を返せば、SQLite永続化と登録先冪等性の考え方を確認できる。
+2回目の `record-run` で実行回数が増え、2回目の `register-edition` が `existing` を返せば、SQLite永続化とSQLite上の版登録の冪等性を確認できる。
 
 内容ハッシュを変えて同じ版IDを登録した場合は、エラーになることを確認する。
+
+これはローカル探針であり、Museスペース登録アクションの検証ではない。スペース実体を作成した後、実環境探針として同じ版ID・同じ内容、同じ版ID・異なる内容の両方を登録アクションで確認する。
 
 ## Gemini探針
 
@@ -35,7 +37,7 @@ python3 pipeline/probe.py --db /path/to/persistent/probe.sqlite3 register-editio
 python3 pipeline/probe.py check-gemini --model gemini-3.5-flash-lite
 ```
 
-この探針はモデル情報だけを読み、記事や画像を送信しない。実キーは引数、環境変数、ログへ出さない。
+この探針はモデル情報だけを読み、記事や画像を送信しない。実キーは引数、環境変数、ログへ出さない。モデル名は `--model`、または環境変数 `HAKADORI_GEMINI_MODEL` で指定できる。エラー出力は例外クラス、HTTPステータス、エラー分類に留め、例外文字列やリクエスト内容は出さない。
 
 対話実行で成功しても、cron文脈で成功したことにはならない。cronから同じコマンドを起動し、承認待ちで止まらないことを確認する。
 

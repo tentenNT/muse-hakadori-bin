@@ -1,6 +1,8 @@
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,6 +32,21 @@ class ProbeTest(unittest.TestCase):
         register_edition(self.db, "2026-12-27-morning", "hash-a")
         with self.assertRaises(EditionConflict):
             register_edition(self.db, "2026-12-27-morning", "hash-b")
+
+    def test_register_edition_concurrent_same_content(self):
+        barrier = threading.Barrier(8)
+
+        def register():
+            barrier.wait()
+            return register_edition(
+                self.db, "2026-12-27-morning", "hash-a"
+            )["status"]
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            statuses = list(executor.map(lambda _: register(), range(8)))
+
+        self.assertEqual(statuses.count("created"), 1)
+        self.assertEqual(statuses.count("existing"), 7)
 
 
 if __name__ == "__main__":
